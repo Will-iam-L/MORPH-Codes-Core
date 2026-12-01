@@ -1,28 +1,28 @@
-﻿"""Plan with a trained MORPH policy on a frozen instance.
+"""Plan with a trained MORPH policy on a frozen instance.
 
 For every preference in a Das-Dennis grid the policy is sampled ``--samples``
-times (best-of-K, K = ``--samples``), infeasible plans are re-sampled a bounded
-number of times, and the plans are scored with the canonical evaluator from
-``problem.get_cost`` (Tchebycheff aggregation plus the individual objectives).
-The output is a JSON file with the Pareto set of the instance plus its
-hypervolume w.r.t. the reference point (1, 1, ..., 1).
+times (best-of-K, K = ``--samples``). Zero-chain plans are repaired by minimum
+closed-loop completion, and all repaired plans are re-evaluated before selection.
+Optional resampling is available for ablation studies but is disabled by default.
+The output contains per-preference actions, objectives and the Pareto front HV
+with respect to the reference point (1, 1, ..., 1).
 
 Example
 -------
 python plan.py --checkpoint runs/morph_20261130T215143/epoch-0.pt \\
-    --data test_data/revision_20261010/main/test_file_node50/test-0.pkl \\
+    --data ../data/revision_20261010/main/test_file_node50/test-0.pkl \\
     --objectives 3 --samples 8 --encoder-type hgt
 """
 import argparse
-import json
 
 import numpy as np
 import torch
 from torch_geometric.data import Batch
 
 import problem
-from policy import MORPHPolicy, das_dennis
-from instances import validated_path
+from policy import (MORPHPolicy, _chain_adjacency, _has_chain,
+                    _minimal_chain_additions, das_dennis)
+from instances import safe_write_json, validated_path
 from utils import move_to
 
 
@@ -45,7 +45,10 @@ def main():
     ap.add_argument("--samples", type=int, default=8, help="rollouts per preference (K)")
     ap.add_argument("--partitions", type=int, default=13,
                     help="Das-Dennis partitions; 13 gives 105 preferences at M=3")
-    ap.add_argument("--resample-rounds", type=int, default=5)
+    ap.add_argument("--resample-rounds", type=int, default=0,
+                    help="optional resampling after closed-loop completion")
+    ap.add_argument("--no-completion", action="store_true",
+                    help="disable minimum closed-loop completion for ablations")
     ap.add_argument("--encoder-type", default="hgt", choices=("shared", "relational", "hgt"))
     ap.add_argument("--hidden", type=int, default=64)
     ap.add_argument("--heads", type=int, default=8)
@@ -59,8 +62,6 @@ def main():
 
     state = torch.load(validated_path(args.checkpoint), map_location="cpu")
     weights = state["model"] if isinstance(state, dict) and "model" in state else state
-    # The critic is only an auxiliary head of the trainer; rebuild it when the
-    # checkpoint carries one so that loading stays strict.
     use_critic = any(k.startswith("value_fc") for k in weights)
     model = MORPHPolicy(args.objectives, args.hidden, args.heads, args.layers,
                         encoder_type=args.encoder_type, mask_mode="local",
@@ -80,12 +81,40 @@ def main():
     pref_batch = prefs.repeat_interleave(args.samples, dim=0).to(device)
 
     with torch.no_grad():
-        result, _, actions = model(batch, pref_batch)
+        result, _, actions, logits = model(batch, pref_batch, return_logits=True)
     costs = np.asarray(result[0].cpu(), dtype=float)
     objs = np.stack([np.asarray(result[1 + m].cpu(), dtype=float)
                      for m in range(args.objectives)], axis=1)
     sizes = [len(graph[t].x) for t in ("target", "see", "command", "attack")]
-    actions = [a.detach().cpu().reshape(n_pref, args.samples, -1) for a in actions]
+    actions = [a.detach().cpu().reshape(total, n).clone() for a, n in zip(actions, sizes)]
+
+    completion_fixed = 0
+    if not args.no_completion:
+        adj = _chain_adjacency(graph)
+        prob = {t: torch.softmax(logits[t], dim=-1)[:, 1].detach().cpu().numpy().reshape(total, -1)
+                for t in ("see", "command", "attack")}
+        for row in range(total):
+            see_sel = actions[1][row].numpy() > 0
+            cmd_sel = actions[2][row].numpy() > 0
+            att_sel = actions[3][row].numpy() > 0
+            if _has_chain(see_sel, cmd_sel, att_sel, adj):
+                continue
+            pick = _minimal_chain_additions(
+                see_sel, cmd_sel, att_sel, adj,
+                {t: values[row] for t, values in prob.items()})
+            if pick is None:
+                continue
+            s, c, a = pick
+            actions[1][row, s] = 1
+            actions[2][row, c] = 1
+            actions[3][row, a] = 1
+            completion_fixed += 1
+        if completion_fixed:
+            flat = [a.reshape(-1).to(device) for a in actions]
+            repaired = problem.get_cost(batch, flat, pref_batch, "tch")
+            costs = np.asarray(repaired[0].cpu(), dtype=float)
+            objs = np.stack([np.asarray(repaired[1 + m].cpu(), dtype=float)
+                             for m in range(args.objectives)], axis=1)
 
     for _ in range(args.resample_rounds):
         bad = np.where((~np.isfinite(costs)) | (costs >= 99.0) |
@@ -105,21 +134,26 @@ def main():
     costs = costs.reshape(n_pref, args.samples)
     objs = objs.reshape(n_pref, args.samples, args.objectives)
     valid = valid.reshape(n_pref, args.samples)
+    actions = [a.reshape(n_pref, args.samples, -1) for a in actions]
 
-    plans, selected = [], []
+    plans = []
     for i in range(n_pref):
-        if not valid[i].any():
-            continue
         best = int(np.argmin(np.where(valid[i], costs[i], np.inf)))
-        selected.append((i, best))
-        plans.append({
+        is_valid = bool(valid[i, best])
+        record = {
             "preference": prefs[i].tolist(),
-            "objectives": objs[i, best].tolist(),
-            "tchebycheff": float(costs[i, best]),
-            "valid": True,
-        })
+            "objectives": objs[i, best].tolist() if is_valid else None,
+            "tchebycheff": float(costs[i, best]) if is_valid else None,
+            "valid": is_valid,
+            "actions": ({t: a[i, best].numpy().astype(int).tolist()
+                         for t, a in zip(("target", "see", "command", "attack"), actions)}
+                        if is_valid else None),
+        }
+        plans.append(record)
 
-    points = np.array([p["objectives"] for p in plans], dtype=float) if plans else np.zeros((0, args.objectives))
+    points = np.array([p["objectives"] for p in plans if p["valid"]], dtype=float)
+    if not len(points):
+        points = np.zeros((0, args.objectives))
     front = nondominated(points) if len(points) else points
     ref = np.ones(args.objectives)
     if len(front):
@@ -132,19 +166,20 @@ def main():
         "instance": args.data,
         "objectives": args.objectives,
         "preferences": int(n_pref),
-        "samples_per_preference": args.samples,
-        "valid_plans": len(plans),
+        "samples_per_preference": int(args.samples),
+        "closed_loop_completion": not args.no_completion,
+        "completion_fixed": int(completion_fixed),
+        "resample_rounds": int(args.resample_rounds),
+        "valid_plans": sum(p["valid"] for p in plans),
         "front_size": int(len(front)),
         "hypervolume": hv,
         "reference_point": ref.tolist(),
         "plans": plans,
     }
-    print("valid plans %d/%d | front %d | HV %.4f"
-          % (len(plans), n_pref, len(front), hv))
+    print("valid plans %d/%d | front %d | HV %.4f | completion %d"
+          % (summary["valid_plans"], n_pref, len(front), hv, completion_fixed))
     if args.out:
-        target = validated_path(args.out)
-        with open(target, "w", encoding="utf-8") as stream:
-            json.dump(summary, stream, indent=2)
+        target = safe_write_json(args.out, summary)
         print("wrote", target)
 
 

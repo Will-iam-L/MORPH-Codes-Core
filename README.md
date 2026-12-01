@@ -55,7 +55,7 @@ Codes-Core/
     ├── gen_instances.py     main-protocol instantiation (50/100/200 nodes)
     ├── prepare_data.py      the three instance families (main / edge-density / structured)
     │                        with a SHA-256 manifest
-    ├── refine_chain.py      CMD: chain-minimality refinement of a plan
+    ├── refine_chain.py      CMD: chain-minimality-driven refinement of a plan
     ├── gen_cmd_pairs.py     CMD training-data generation (node-level edit labels)
     ├── instances.py         instance paths, safe JSON writing, pickle loading
     └── utils/               small helpers (device moves, lexsort, logging)
@@ -75,29 +75,29 @@ python gen_instances.py --out ../data/test_data --sizes 50,100,200 --per-size 10
 # (2) the three families with a verification manifest (main / density / structured)
 python prepare_data.py --out-root ../data/revision_20261010
 
-# (3) train a policy (defaults match the reported architecture)
+# (3) train the reported policy: 16,000 graphs and 128,000 rollouts
 python train_morph.py --num-objs 3 --encoder-type hgt --conditioning hyper \
     --mask-mode local --hidden 64 --heads 8 --layers 2 --group 8 --batch 64 \
-    --epoch-size 12800 --epochs 10 --lr 1e-4 --critic-coef 1.0 \
+    --epoch-size 1600 --epochs 10 --lr 1e-4 --critic-coef 0 \
     --seed 1234 --run-name morph_3obj_s1234 --output-dir ../runs --device cuda:0
 
-# (4) plan on one frozen instance with the final checkpoint
+# (4) plan with best-of-8 sampling and minimum closed-loop completion
 python plan.py --checkpoint ../runs/morph_3obj_s1234_<timestamp>/epoch-9.pt \
     --data ../data/revision_20261010/main/test_file_node50/test-0.pkl \
     --objectives 3 --samples 8 --encoder-type hgt \
-    --out ../runs/morph_k8_seed1234_node50/3objs/node-50/file-0-solutions.json
+    --out ../runs/morph_k8_seed1234/3objs/node-50/file-0-solutions.json
 
-# (5, optional) chain-minimality refinement (CMD)
-python gen_cmd_pairs.py --checkpoint ../runs/morph_3obj_s1234_<timestamp>/epoch-9.pt \
-    --sizes 50,100 --files 0,1,2 --reference-root ../runs --out ../runs/cmd_pairs.jsonl
+# (5, optional) chain-minimality-driven refinement (CMD), M=40 and three rounds
 python refine_chain.py --checkpoint ../runs/morph_3obj_s1234_<timestamp>/epoch-9.pt \
     --size 50 --files 0,1,2 --reference-root ../runs --reference-tag morph_k8_seed1234 \
-    --top-m 256 --rounds 2 --front-dir ../runs/cmd_front --out ../runs/cmd_report.json
+    --data-root ../data/revision_20261010/main --top-m 40 --rounds 3 \
+    --front-dir ../runs/cmd_front --out ../runs/cmd_report.json
 ```
 
-`--critic-coef 0` (the default) disables the value head and the trainer then uses only the
-group-relative baseline; a positive coefficient enables the auxiliary value network that the
-reported models use.
+The reported models use only the group-mean baseline and have no value network. The default
+`--critic-coef 0` implements this protocol; a positive coefficient enables the learned-critic
+ablation. `plan.py` applies closed-loop completion by default and re-evaluates every repaired
+plan. `--no-completion` and `--resample-rounds` are retained for ablation studies.
 
 ### What each step is expected to produce
 
@@ -131,6 +131,9 @@ Features, edge types and the feasibility rules are implemented in `problem.py`
   "objectives": 3,
   "preferences": 105,
   "samples_per_preference": 8,
+  "closed_loop_completion": true,
+  "completion_fixed": 0,
+  "resample_rounds": 0,
   "valid_plans": 105,
   "front_size": 37,
   "hypervolume": 0.61,
@@ -138,7 +141,9 @@ Features, edge types and the feasibility rules are implemented in `problem.py`
   "plans": [{"preference": [0.5, 0.3, 0.2],
              "objectives": [0.42, 0.35, 0.28],
              "tchebycheff": 0.42,
-             "valid": true}]
+             "valid": true,
+             "actions": {"target": [0, 1], "see": [2],
+                         "command": [1], "attack": [3]}}]
 }
 ```
 
@@ -164,10 +169,12 @@ Features, edge types and the feasibility rules are implemented in `problem.py`
 ```
 policy (hidden 64, heads 8, layers 2, HGT, 3 objectives): 367,632 trainable parameters
                                                           401,041 with the value head
-train_morph.py --epochs 1 --epoch-size 8 --batch 8 --group 2 --hidden 32 --heads 4 --layers 1
-    -> "epoch 0 done in 0.4s mean_tch=0.1765"
-plan.py (that 1-epoch smoke checkpoint, 15 preferences x 4 samples)
-    -> "valid plans 15/15 | front 6 | HV 0.4361"
+train_morph.py --epochs 1 --epoch-size 8 --batch 8 --group 2 --hidden 32 --heads 4 --layers 1 --critic-coef 0
+    -> 16 rollouts, no value-network parameters
+plan.py (that 1-epoch smoke checkpoint, 105 preferences x 8 samples)
+    -> "valid plans 105/105 | front 32 | HV 0.4344 | completion 1"
+refine_chain.py --top-m 40 --rounds 3 (the same checkpoint and base plans)
+    -> completed all 105 preferences and wrote the refinement report
 ```
 
-The last line is a pipeline check on an undertrained model, **not** a reported result.
+These are pipeline checks on an undertrained model, **not** reported results.

@@ -159,7 +159,7 @@ def build_parser():
     ap.add_argument("--heads", type=int, default=8)
     ap.add_argument("--layers", type=int, default=2)
     ap.add_argument("--group", type=int, default=8, help="rollouts per distinct graph (K)")
-    ap.add_argument("--batch", type=int, default=64, help="graphs per optimisation step")
+    ap.add_argument("--batch", type=int, default=64, help="rollouts per optimisation step")
     ap.add_argument("--epoch-size", type=int, default=1600, help="distinct graphs per epoch")
     ap.add_argument("--epochs", type=int, default=10)
     ap.add_argument("--lr", type=float, default=1e-4)

@@ -135,8 +135,8 @@ def main():
     ap.add_argument("--sizes", default="50,100")
     ap.add_argument("--files", default="0,1,2,3,4")
     ap.add_argument("--reference-root", default="runs")
-    ap.add_argument("--tags", default="50:morph_k8_seed1234_node50,100:morph_k8_seed1234_node100")
-    ap.add_argument("--data-root", default="test_data/revision_20261010/main")
+    ap.add_argument("--tags", default="50:morph_k8_seed1234,100:morph_k8_seed1234")
+    ap.add_argument("--data-root", default="../data/revision_20261010/main")
     ap.add_argument("--rounds", type=int, default=3)
     ap.add_argument("--top-m", type=int, default=40)
     ap.add_argument("--out", default="runs/cmd_pairs.npz")
@@ -159,7 +159,7 @@ def main():
             rec = json.load(io.open(os.path.join(args.reference_root, tag[size], "3objs",
                                                  "node-%d" % size,
                                                  "file-%d-solutions.json" % f), encoding="utf-8"))
-            recs = [r for r in rec["records"] if r["valid"]]
+            recs = [r for r in rec.get("records", rec.get("plans", [])) if r["valid"]]
             if len(recs) != prefs.shape[0]:
                 print("skip node-%d file-%d: %d valid records" % (size, f, len(recs)), flush=True)
                 continue

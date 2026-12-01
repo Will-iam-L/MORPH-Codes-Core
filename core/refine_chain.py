@@ -1,13 +1,14 @@
-"""链级精化（CLR）预检：从策略解出发做链级局部搜索，量“链级空间里可回收多少 HV”。
+"""Chain-minimality-driven refinement (CMD) of MORPH base plans.
 
-每个 (图, 偏好)：候选链 = 按当前 logits 的链概率取 top-m 且尚未全选的链；
-ADD 阶段逐链评估 TCH，取最优改进；REMOVE 阶段逐节点试删，TCH 改进且仍可行则接受；
-重复若干轮。与原始 K=20 解的前沿比较 HV。
+For every graph and preference, rank incomplete chains by policy probability,
+try the top-M chain insertions and feasibility-preserving node deletions, and
+accept only strict Tchebycheff improvements for the specified number of rounds.
 """
 
 import argparse
 import io
 import json
+import os
 import time
 from pathlib import Path
 
@@ -141,11 +142,16 @@ def main():
                     help="subdirectory of --reference-root holding the base solutions")
     ap.add_argument("--reference-root", default="runs",
                     help="directory with <tag>/3objs/node-<size>/file-<i>-solutions.json")
+    ap.add_argument("--data-root", default="../data/revision_20261010/main",
+                    help="directory containing test_file_node<size>/test-<i>.pkl")
     ap.add_argument("--top-m", type=int, default=40)
     ap.add_argument("--rounds", type=int, default=3)
     ap.add_argument("--out", default="runs/cmd_refine_report.json")
     ap.add_argument("--device", default="cuda:0")
     ap.add_argument("--encoder-type", default="hgt", choices=["shared", "relational", "hgt"])
+    ap.add_argument("--hidden", type=int, default=64)
+    ap.add_argument("--heads", type=int, default=8)
+    ap.add_argument("--layers", type=int, default=2)
     ap.add_argument("--tag-suffix", default="")
     ap.add_argument("--front-dir", default="",
                     help="when given, store the refined objective vector of every preference under this directory")
@@ -156,7 +162,8 @@ def main():
                          "wall-clock seconds in the front file and the report")
     args = ap.parse_args()
     device = torch.device(args.device if torch.cuda.is_available() else "cpu")
-    policy = PSLPolicy(3, 64, 8, 2, encoder_type=args.encoder_type, mask_mode="local").to(device)
+    policy = PSLPolicy(3, args.hidden, args.heads, args.layers,
+                       encoder_type=args.encoder_type, mask_mode="local").to(device)
     policy.load_state_dict(torch.load(args.checkpoint, map_location="cpu")["model"])
     policy.eval()
     prefs = das_dennis(13, 3)
@@ -167,11 +174,14 @@ def main():
         rec = json.load(io.open(os.path.join(args.reference_root, args.reference_tag, "3objs",
                                              "node-%d" % args.size,
                                              "file-%d-solutions.json" % f), encoding="utf-8"))
-        recs = [r for r in rec["records"] if r["valid"]]
+        recs = [r for r in rec.get("records", rec.get("plans", [])) if r["valid"]]
+        if len(recs) != prefs.shape[0]:
+            raise ValueError("Expected %d valid per-preference plans, found %d"
+                             % (prefs.shape[0], len(recs)))
         base_objs = np.array([r["objectives"] for r in recs], float)
         base_hv = HV(ref_point=ref).do(base_objs)
-        data = move_to(load_instance("test_data/revision_20261010/main/test_file_node%d"
-                                     % args.size, args.size, f), device)
+        data = move_to(load_instance("%s/test_file_node%d" % (args.data_root, args.size),
+                                     args.size, f), device)
         adj = _chain_adjacency(data)
         chains = all_chains(adj)
         fast = fast_eval.FastEvaluator(data, device)

@@ -13,10 +13,11 @@ Example (powershell/bash, from `core/`):
 ```bash
 python train_morph.py --num-objs 3 --encoder-type hgt --conditioning hyper \
     --hidden 64 --heads 8 --layers 2 --group 8 --batch 64 \
-    --epoch-size 12800 --epochs 10 --lr 1e-4 --critic-coef 1.0 \
+    --epoch-size 1600 --epochs 10 --lr 1e-4 --critic-coef 0 \
     --seed 1234 --output-dir ../runs --run-name morph_3obj_s1234 --device cuda:0
 ```
 
-`critic-coef` is left open on purpose: `null`/`0` trains with the group-relative baseline
-only, while a positive value enables the auxiliary value network. Each run writes the
-effective configuration into its own `provenance.json`.
+The reported models use `critic-coef=0`, which trains with the group-mean baseline and no value
+network. This setting yields 16,000 distinct graphs and 128,000 rollouts. A positive coefficient
+enables the learned-critic ablation. Each run writes its effective configuration to
+`provenance.json`.
