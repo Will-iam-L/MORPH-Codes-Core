@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Training runs, checkpoints and generated instances
+runs/
+runs_smoke/
+data/
+test_data/
+*.pt
+*.pkl
+*.pth
+
+# Logs and scratch
+*.log
+*.jsonl
+scratch/

@@ -1,0 +1,22 @@
+{
+  "_comment": "Reference hyper-parameters for the reported 3-objective models. Documentation only: train_morph.py is driven by CLI flags, so copy the keys you need, e.g. python train_morph.py --hidden 64 --heads 8 --layers 2 --group 8 --batch 64 --epoch-size 12800 --epochs 10 --lr 1e-4 --critic-coef <c> --seed 1234 --device cuda:0",
+  "num-objs": 3,
+  "encoder-type": "hgt",
+  "conditioning": "hyper",
+  "mask-mode": "local",
+  "hidden": 64,
+  "heads": 8,
+  "layers": 2,
+  "group": 8,
+  "batch": 64,
+  "epoch-size": 12800,
+  "epochs": 10,
+  "lr": 0.0001,
+  "critic-coef": null,
+  "_critic-coef_note": "The reported models carry a value head (see the value_fc* tensors in the released runs); set a positive coefficient to enable it, 0 disables it. The exact coefficient used per run is recorded in that run's provenance.json.",
+  "critic-lr": 0.001,
+  "minimality-coef": 0.0,
+  "logit-scale": 1.0,
+  "seed": 1234,
+  "device": "cuda:0"
+}

@@ -1,0 +1,21 @@
+{
+  "_comment": "Minimal CPU configuration used for the smoke test in the README (1 epoch, 8 graphs, tiny model). Useful to check that the pipeline runs before training the real model.",
+  "num-objs": 3,
+  "encoder-type": "hgt",
+  "conditioning": "hyper",
+  "mask-mode": "local",
+  "hidden": 32,
+  "heads": 4,
+  "layers": 1,
+  "group": 2,
+  "batch": 8,
+  "epoch-size": 8,
+  "epochs": 1,
+  "lr": 0.0001,
+  "critic-coef": 0.5,
+  "critic-lr": 0.001,
+  "minimality-coef": 0.0,
+  "logit-scale": 1.0,
+  "seed": 1234,
+  "device": "cpu"
+}
